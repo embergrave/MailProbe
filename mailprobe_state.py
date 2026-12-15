@@ -38,6 +38,14 @@ class FileStamp:
                    info.st_ctime_ns)
 
 
+    def matches_handle(self, handle: FileStamp) -> bool:
+        # Windows can report different ctime values for a path and its handle.
+        # Both views are still compared exactly against their own snapshots.
+        if os.name == "nt":
+            handle = replace(handle, ctime_ns=self.ctime_ns)
+        return self == handle
+
+
 def _reparse(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) &
                 getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
@@ -87,13 +95,14 @@ class FileRef:
                      getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             fd = os.open(self.path, flags)
             before = os.fstat(fd)
-            if not _regular(before) or FileStamp.of(before) != self.stamp:
+            opened = FileStamp.of(before)
+            if not _regular(before) or not self.stamp.matches_handle(opened):
                 raise FileChanged(error)
             with os.fdopen(fd, "rb") as source:
                 fd = None
                 data = source.read(self.stamp.size + 1)
                 after = os.fstat(source.fileno())
-                if not _regular(after) or FileStamp.of(after) != self.stamp or len(data) != self.stamp.size:
+                if not _regular(after) or FileStamp.of(after) != opened or len(data) != self.stamp.size:
                     raise FileChanged(error)
                 self._check()
                 return data
@@ -119,12 +128,14 @@ def catalog(path: str | Path, templates: bool) -> tuple[FileRef, ...]:
                     continue
                 if templates and Path(entry.name).suffix.lower() not in _TEMPLATE_TYPES:
                     continue
+                child = root / entry.name
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    # Windows DirEntry.stat omits the volume and file IDs.
+                    info = child.lstat()
                 except FileNotFoundError:
                     continue  # concurrently removed; next scan will also omit it
                 if _regular(info):
-                    refs.append(FileRef(root / entry.name, FileStamp.of(info)))
+                    refs.append(FileRef(child, FileStamp.of(info)))
     except (OSError, ValueError, RuntimeError):
         raise StateError(f"{label} folder is missing or unreadable. Check Folders in Options.") from None
     return tuple(sorted(refs, key=lambda ref: (ref.name.casefold(), ref.name)))

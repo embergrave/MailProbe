@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mailprobe_state import (AttachmentState, FileChanged, Preferences, Setup,
+from mailprobe_state import (AttachmentState, FileChanged, FileStamp, Preferences, Setup,
                              StateError, Storage, TemplateState, catalog, resolve_setup)
 
 
@@ -68,6 +68,13 @@ class StateTests(unittest.TestCase):
         self.first.symlink_to(move)
         with self.assertRaises(FileChanged):
             ref.read()
+
+    def test_catalog_stamp_matches_path_and_open_handle(self):
+        ref, = catalog(self.templates, True)
+        self.assertEqual(ref.stamp, FileStamp.of(self.first.lstat()))
+        with self.first.open("rb") as source:
+            self.assertTrue(ref.stamp.matches_handle(FileStamp.of(os.fstat(source.fileno()))))
+        self.assertIn(b"BODY-SENTINEL", ref.read())
 
     def test_read_rejects_unreadable_or_changed_file_and_accepts_current_bytes(self):
         ref, = catalog(self.templates, True)
