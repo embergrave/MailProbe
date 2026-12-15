@@ -10,3 +10,8 @@ __pycache__/
 !/sample_emails/basic.eml
 !/sample_emails/auto-generated.eml
 !/sample_emails/multipart.eml
+
+# Bundled desktop sample templates only.
+!/templates/basic.eml
+!/templates/auto-generated.eml
+!/templates/multipart.eml

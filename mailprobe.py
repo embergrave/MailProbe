@@ -163,24 +163,45 @@ def prepare_gui_message(raw, entered_to, from_override=None):
     return sender, recipients, result
 
 
+class SMTPHandshakeError(MailProbeError):
+    """A required greeting or STARTTLS step was rejected."""
+
+    def __init__(self, message, smtp_code=None):
+        super().__init__(message)
+        self.smtp_code = smtp_code
+
+
+def verified_starttls_auth(smtp, username, password, context, *, phase=None, announce=None):
+    """Authenticate only after a verified, non-optional STARTTLS handshake."""
+    phase = phase if phase is not None else lambda name: None
+    announce = announce if announce is not None else lambda message: None
+    phase("EHLO")
+    code, _ = smtp.ehlo()
+    if code != 250:
+        raise SMTPHandshakeError("SMTP server rejected EHLO; nothing was sent.", code)
+    phase("STARTTLS")
+    if not smtp.has_extn("starttls"):
+        raise SMTPHandshakeError("SMTP server did not offer STARTTLS; nothing was sent.")
+    announce("Starting TLS and verifying the server certificate.")
+    smtp.starttls(context=context)
+    phase("EHLO after TLS")
+    code, _ = smtp.ehlo()
+    if code != 250:
+        raise SMTPHandshakeError("SMTP server rejected EHLO after TLS; nothing was sent.", code)
+    announce("TLS verified.")
+    phase("AUTH")
+    announce("Authenticating with SMTP server.")
+    smtp.login(username, password)
+    announce("SMTP authentication succeeded.")
+
+
 def send_raw(host, port, username, password, sender, recipients, raw):
     context = ssl.create_default_context()
     LOG.info("Connecting to SMTP server.")
     LOG.debug("Network operation timeout: %d seconds.", TIMEOUT)
     # Local close avoids a failed QUIT obscuring a successful message acceptance.
     with closing(smtplib.SMTP(host, port, timeout=TIMEOUT)) as smtp:
-        if smtp.ehlo()[0] != 250:
-            raise MailProbeError("SMTP server rejected EHLO; nothing was sent.")
-        if not smtp.has_extn("starttls"):
-            raise MailProbeError("SMTP server did not offer STARTTLS; nothing was sent.")
-        LOG.info("Starting TLS and verifying the server certificate.")
-        smtp.starttls(context=context)
-        if smtp.ehlo()[0] != 250:
-            raise MailProbeError("SMTP server rejected EHLO after TLS; nothing was sent.")
-        LOG.info("TLS verified.")
-        LOG.info("Authenticating with SMTP server.")
-        smtp.login(username, password)
-        LOG.info("SMTP authentication succeeded.")
+        verified_starttls_auth(smtp, username, password, context, announce=LOG.info)
         LOG.info("Sending message.")
         try:
             # sendmail(bytes) keeps headers intact; SMTP still applies normal DATA framing.
