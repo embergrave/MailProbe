@@ -7,8 +7,8 @@ from threading import Thread, Event
 import unittest
 from unittest.mock import patch
 
-import mailprobe
-from mailprobe_transport import CancelToken, Transport, frame_data
+import mailprobe.core as mailprobe
+from mailprobe.transport import CancelToken, Transport, frame_data
 
 
 SETTINGS = ("smtp.example.org", 587, "sensitive-user", "sensitive-password")

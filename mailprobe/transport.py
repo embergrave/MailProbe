@@ -6,7 +6,7 @@ import socket
 import ssl
 from threading import Event, Lock
 
-from mailprobe import (
+from mailprobe.core import (
     TIMEOUT, MailProbeError, SMTPHandshakeError, envelope_address, validate_smtp,
     verified_starttls_auth,
 )

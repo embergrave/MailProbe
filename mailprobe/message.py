@@ -11,7 +11,7 @@ import mimetypes
 import re
 import uuid
 
-import mailprobe as core
+from mailprobe import core
 
 CRLF = b"\r\n"
 SEP = CRLF * 2
@@ -55,6 +55,47 @@ def field_name(name):
     if not isinstance(name, str) or not _FIELD.fullmatch(name):
         raise core.MailProbeError("Enter a valid header name (no spaces, colons, or controls).")
     return name
+
+
+class CustomHeaderError(core.MailProbeError):
+    def __init__(self, index, field, reason):
+        self.index = index
+        self.field = field
+        super().__init__(f"Custom header {index + 1}: {reason}")
+
+
+def custom_header_errors(drafts, occupied):
+    """Check incomplete/renamed rows without altering the draft or any wire headers."""
+    occupied = {name.casefold() for name in (*PINNED, *occupied)}
+    counts = {}
+    for name, _ in drafts:
+        key = name.casefold()
+        counts[key] = counts.get(key, 0) + 1
+    errors = {}
+    for index, (name, value) in enumerate(drafts):
+        if not name and not value:
+            continue
+        if len(name) > 998 or not _FIELD.fullmatch(name):
+            errors[index] = ("name", "Enter a valid name, such as Thread-ID.")
+        elif name.casefold() in occupied or counts[name.casefold()] > 1:
+            errors[index] = ("name", "That name is already used by another header.")
+        elif len(value) > 16384 or not value.strip():
+            errors[index] = ("value", "Enter a nonempty header value (at most 16,384 characters).")
+        else:
+            try:
+                value_line(value)
+            except core.MailProbeError as error:
+                errors[index] = ("value", str(error))
+    return errors
+
+
+def custom_header_edits(drafts, occupied):
+    errors = custom_header_errors(drafts, occupied)
+    if errors:
+        index, (field, reason) = next(iter(errors.items()))
+        raise CustomHeaderError(index, field, reason)
+    # Rebuild from the current names; deleted rows and past names have no wire keys.
+    return {f"{name.lower()}:0": [name, value] for name, value in drafts if name or value}
 
 
 def _read(name, raw):

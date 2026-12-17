@@ -4,7 +4,7 @@ from email import policy
 from email.parser import BytesParser
 import unittest
 
-import mailprobe
+import mailprobe.core as mailprobe
 
 
 RAW = (b'From: Example Sender <sender@example.com>\r\n'

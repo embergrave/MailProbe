@@ -6,9 +6,9 @@ import random
 import re
 import time
 
-import mailprobe as core
-import mailprobe_message as message
-from mailprobe_state import safe_filename
+from mailprobe import core
+from mailprobe import message
+from mailprobe.state import safe_filename
 
 
 @dataclass
@@ -17,6 +17,8 @@ class TemplateRow:
     included: bool = False
     weight: str = "1"
     edits: dict = field(default_factory=dict)
+    custom_headers: list[tuple[str, str]] = field(default_factory=list)
+    to: str = ""
 
 
 @dataclass
@@ -69,6 +71,13 @@ def allocate(weights, count):
     return counts
 
 
+def custom_edits_for(row, raw):
+    """Resolve custom names against the same template bytes that will be sent."""
+    occupied = [header.name for header in message.headers_for(row.ref.name, raw)]
+    occupied.extend(name for name, _ in row.edits.values())
+    return message.custom_header_edits(row.custom_headers, occupied)
+
+
 def build_plan(mode, draft, *, choose=random.choice, check_stop=lambda: None):
     if mode == "quick":
         ref = draft["template"]
@@ -91,13 +100,21 @@ def build_plan(mode, draft, *, choose=random.choice, check_stop=lambda: None):
         count = positive(draft["quantity"], "Quantity", 99)
     except core.MailProbeError as error:
         raise FormError(str(error), "quantity") from None
-    try:
-        message.recipients_for(draft["to"])
-    except core.MailProbeError as error:
-        raise FormError(str(error), "header", "to:0") from None
     selected = [(k, row) for k, row in draft["templates"].items() if row.included]
     if not selected:
         raise core.MailProbeError("Include at least one template.")
+    # Validate included custom drafts even if weighting assigns them no copies.
+    source_bytes, custom_edits = {}, {}
+    for key, row in selected:
+        if not any(name or value for name, value in row.custom_headers):
+            continue
+        check_stop()
+        source_bytes[key] = row.ref.read()
+        try:
+            custom_edits[key] = custom_edits_for(row, source_bytes[key])
+        except message.CustomHeaderError as error:
+            raise FormError(f"{safe_filename(row.ref.name)}: {error}", "custom_header",
+                            (key, error.index, error.field)) from None
     weights = []
     for key, row in selected:
         try:
@@ -123,14 +140,19 @@ def build_plan(mode, draft, *, choose=random.choice, check_stop=lambda: None):
     for (key, row), n in zip(selected, allocate(weights, count)):
         if not n:
             continue
+        try:
+            message.recipients_for(row.to)
+        except core.MailProbeError as error:
+            raise FormError(f"{safe_filename(row.ref.name)}: {error}", "advanced_to", key) from None
         check_stop()
-        data = row.ref.read()
+        data = source_bytes[key] if key in source_bytes else row.ref.read()
+        edits = row.edits | custom_edits.get(key, {})
         fixed = tuple(pools.get("all", ())) + tuple(pools.get(key, ()))
         variants = {}
         for _ in range(n):
             check_stop()
             picked = fixed + ((choose(pools["random"]),) if "random" in pools else ())
-            job = Job(row.ref.name, data, draft["to"], edits=tuple(row.edits.items()),
+            job = Job(row.ref.name, data, row.to, edits=tuple(edits.items()),
                       parts=picked, auto_id=make_msgid(domain="mailprobe.invalid"))
             if picked not in variants:
                 try:

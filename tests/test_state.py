@@ -3,11 +3,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from mailprobe_state import (AttachmentState, FileChanged, FileStamp, Preferences, Setup,
-                             StateError, Storage, TemplateState, catalog, resolve_setup)
+from mailprobe.state import (AttachmentState, FileChanged, FileStamp, Preferences, Setup,
+                             StateError, Storage, TemplateState, _probe, catalog, resolve_setup)
 
 
 class StateTests(unittest.TestCase):
@@ -31,9 +32,10 @@ class StateTests(unittest.TestCase):
     def setup(self):
         t, = catalog(self.templates, templates=True)
         a, = catalog(self.attachments, templates=False)
-        return Setup("Regression", "explicit@example.invalid", 2,
+        return Setup("Regression", "", 2,
                      (TemplateState(t, True, 3, {"subject:0": ["Subject", "My test"],
-                                                 "bcc:0": ["Bcc", "edited@example.invalid"]}),),
+                                                 "bcc:0": ["Bcc", "edited@example.invalid"]},
+                                    to="explicit@example.invalid"),),
                      (AttachmentState(a, True, t.key, {"encoding": "base64", "group": "related"}),))
 
     def test_catalog_filters_and_sorts_direct_regular_files(self):
@@ -76,10 +78,40 @@ class StateTests(unittest.TestCase):
             self.assertTrue(ref.stamp.matches_handle(FileStamp.of(os.fstat(source.fileno()))))
         self.assertIn(b"BODY-SENTINEL", ref.read())
 
+    def test_setup_probe_uses_the_same_windows_handle_comparison_as_read(self):
+        ref, = catalog(self.templates, True)
+
+        class WindowsHandles:
+            name = "nt"
+            changed_mtime = False
+
+            def __getattr__(self, key):
+                return getattr(os, key)
+
+            def fstat(self, fd):
+                observed = os.fstat(fd)
+                return SimpleNamespace(
+                    st_mode=observed.st_mode, st_dev=observed.st_dev, st_ino=observed.st_ino,
+                    st_size=observed.st_size,
+                    st_mtime_ns=observed.st_mtime_ns + int(self.changed_mtime),
+                    st_ctime_ns=ref.stamp.ctime_ns + 1,
+                    st_file_attributes=getattr(observed, "st_file_attributes", 0),
+                )
+
+        handles = WindowsHandles()
+        with patch("mailprobe.state.os", handles):
+            _probe(ref)
+            self.assertIn(b"BODY-SENTINEL", ref.read())
+            handles.changed_mtime = True
+            with self.assertRaises(FileChanged):
+                _probe(ref)
+            with self.assertRaises(FileChanged):
+                ref.read()
+
     def test_read_rejects_unreadable_or_changed_file_and_accepts_current_bytes(self):
         ref, = catalog(self.templates, True)
         self.assertIn(b"BODY-SENTINEL", ref.read())
-        with patch("mailprobe_state.os.open", side_effect=PermissionError):
+        with patch("mailprobe.state.os.open", side_effect=PermissionError):
             with self.assertRaisesRegex(FileChanged, "Example.EML"):
                 ref.read()
         self.first.write_bytes(b"changed")
@@ -96,7 +128,7 @@ class StateTests(unittest.TestCase):
         self.first.unlink()
         os.mkfifo(self.first)
         self.assertEqual(catalog(self.templates, True), ())
-        with patch("mailprobe_state.os.open", side_effect=AssertionError("nonregular file opened")):
+        with patch("mailprobe.state.os.open", side_effect=AssertionError("nonregular file opened")):
             with self.assertRaises(FileChanged):
                 ref.read()
 
@@ -120,7 +152,7 @@ class StateTests(unittest.TestCase):
             def fileno(inner):
                 return inner.file.fileno()
 
-        with patch("mailprobe_state.os.fdopen", MutatingReader):
+        with patch("mailprobe.state.os.fdopen", MutatingReader):
             with self.assertRaisesRegex(FileChanged, "changed"):
                 ref.read()
         self.assertEqual(calls, ["read"])
@@ -143,6 +175,23 @@ class StateTests(unittest.TestCase):
         self.assertTrue(plan.complete)
         self.assertEqual(plan.setup, original)
         self.assertEqual((self.data / "setups.json").read_text(), payload)
+
+    def test_legacy_shared_to_only_restores_on_included_templates(self):
+        other = self.templates / "Second.eml"
+        other.write_bytes(self.first.read_bytes())
+        refs = catalog(self.templates, templates=True)
+        self.storage.save_setup(Setup("Legacy", "", 1,
+                                      tuple(TemplateState(ref, i == 0) for i, ref in enumerate(refs)), ()))
+        file = self.data / "setups.json"
+        legacy = json.loads(file.read_text())
+        row = legacy["data"][0]
+        row["advanced_to"] = "legacy@example.invalid"
+        for template in row["templates"]:
+            del template["to"]
+        file.write_text(json.dumps(legacy))
+        loaded, = self.storage.load_setups()
+        self.assertEqual([item.to for item in loaded.templates], ["legacy@example.invalid", ""])
+        self.assertEqual(json.loads(file.read_text()), legacy)
 
     def test_partial_never_uses_same_basename_in_wrong_folder(self):
         saved = self.setup()
@@ -168,7 +217,7 @@ class StateTests(unittest.TestCase):
         self.assertTrue(plan.setup.templates[0].included)
         self.assertFalse(plan.setup.attachments[0].enabled)
         self.assertIn("changed since", plan.issues[0])
-        with patch("mailprobe_state.os.open", side_effect=PermissionError):
+        with patch("mailprobe.state.os.open", side_effect=PermissionError):
             plan = resolve_setup(saved, catalog(self.templates, True), catalog(self.attachments, False))
         self.assertIn("unreadable or changed", plan.issues[0])
         self.assertFalse(plan.setup.templates[0].included)
@@ -188,7 +237,7 @@ class StateTests(unittest.TestCase):
         self.storage.save_setup(self.setup())
         original = (self.data / "preferences.json").read_bytes()
         changed = Preferences(str(self.templates), str(self.attachments), 12.5, True)
-        with patch("mailprobe_state.os.replace", side_effect=PermissionError):
+        with patch("mailprobe.state.os.replace", side_effect=PermissionError):
             with self.assertRaisesRegex(StateError, "previous file"):
                 self.storage.save_preferences(changed)
         self.assertEqual((self.data / "preferences.json").read_bytes(), original)

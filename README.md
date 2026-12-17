@@ -1,30 +1,44 @@
 # MailProbe
 
-MailProbe sends test messages from existing MIME or HTML files through an authenticated SMTP connection. Use the desktop window to send a single message or a weighted batch. Use the CLI to submit raw MIME without changing its headers or body.
+MailProbe sends test email through an authenticated SMTP server. Use the desktop app for a single test or a weighted batch, or the command line to submit an existing MIME message without rewriting its headers or body. No third-party Python packages are required.
 
 ## Get started
 
-1. Install Python 3.11 or later with Tkinter/ttk. MailProbe has no pip dependencies.
-2. Copy `config.example.ini` to `config.ini` in the folder where you launch MailProbe. Set the SMTP hostname, port, username, and password. Keep your existing `config.ini` if you have one, and don't commit it.
-3. From the MailProbe folder, run `python mailprobe_gui.py`.
-4. In **Options**, check the SMTP settings. **Test connection** verifies the server certificate and authenticates without submitting a message. MailProbe requires verified STARTTLS; it doesn't fall back to plaintext.
+1. Install Python 3.11 or later with Tkinter.
+2. Copy `config.example.ini` to `config.ini` in the repository root and set the SMTP hostname, port, username, and password. If you already have a config, keep it. Never commit it.
+3. From the repository root, run `python mailprobe_gui.py`.
+4. Open the **Options** gear and use **Test connection** to verify TLS and authentication without sending a message. MailProbe requires verified STARTTLS and does not fall back to plaintext.
 
-## Desktop
+## Send a test
 
-- **Quick Send:** Choose a template, leave **Use template** on to use its From address (or enter your own), and enter an explicit To. Put multiple bare ASCII addresses on one line, separated by commas. Quick Send always submits one message, and its To is blank on launch.
-- **Advanced:** Include the templates you want, give them relative weights, and set the quantity (1–99). Editing a template's headers doesn't include it in the batch. Use **To (all emails)** for the destination; Cc is display-only and Bcc is stripped. Choose **All**, **Random** (one random fixture per copy), or an included template for each enabled attachment. Base64 is the default for binary files. Actual 8-bit body bytes require the server's 8BITMIME capability.
-- **Options:** Choose shared Templates and Attachments folders, set the delay between attempts, or enable sanitized diagnostic details. Save to apply. SMTP overrides stay in this session. The default folders `templates/` and `attachments/` are in the app folder. MailProbe lists direct files only; templates can be `.eml`, `.mime`, `.html`, or `.htm`. Standalone HTML must be UTF-8 and needs an explicit From address.
-- **Save/Load:** Named Advanced setups restore file choices, weights, recipient entry, and edits on explicit Load. They don't store SMTP credentials or source file contents. If a file is missing or has changed since saving, MailProbe won't substitute a same-name file from another folder.
-- **Log and history:** Server acceptance is not inbox delivery. Stop prevents further attempts but cannot undo what the server already accepted. If the final response is lost after transmitting DATA, MailProbe reports unknown acceptance, stops the batch, and doesn't retry. SES may replace Date and Message-ID after submission.
+**Quick Send:** Choose a template, leave **Use template** on to use its From address or enter an override, then enter **To**. Use comma-separated bare ASCII addresses for multiple recipients. Quick Send sends one message and starts with To blank.
 
-Bundled desktop samples are in `templates/`. Add your own source templates and fixtures in Options. MailProbe does not change those files.
+**Advanced:**
 
-## CLI
+1. Include the templates you want and set their relative **Weight**. Selecting a template opens its Header Editor; it does not include it in the run.
+2. Set **To** separately for each template receiving copies. Edit **From**, **Subject**, **Cc**, or other headers in the same editor. **Add standard** opens a searchable list; **Add custom** appends an editable name/value row. Changes stay with that template and never modify the source file.
+3. Enable attachments and choose **All**, **Random** (one from the random pool per copy), or a specific included template. The attachment gear exposes MIME settings such as disposition and Content-ID.
+4. Enter the quantity (1–99) beside **Send**. A template’s weight determines its share of the total. **Options** sets the delay between sends (1 second to 10 minutes).
 
-Run `python mailprobe.py` from the folder containing your `config.ini`, or add `--debug` for extra diagnostics. Then enter the CRLF MIME file and explicit envelope addresses. Review the summary and type `SEND` to submit. The CLI continues to honor the existing `[message]` defaults for file and envelope sender. Samples: `sample_emails/basic.eml`, `sample_emails/auto-generated.eml`, and `sample_emails/multipart.eml`.
+A template’s explicit **To** is the only source of delivery addresses. **Cc** is part of the message but does not add SMTP recipients. **Bcc** is removed. MailProbe never sends to addresses imported from a source template.
 
-## Verification
+## Save, load, and troubleshoot
 
-Run `python -m unittest discover -v`. Tests use fake SMTP; Tk widget tests require a graphical display. Windows high-DPI and layout should also be checked on a Windows display.
+- **Save / Load:** Named Advanced setups preserve each template’s headers and To, inclusion, weights, quantity, and attachment choices. Older shared-To setups apply that address only to templates originally included. Missing or changed files are reported; MailProbe will not substitute a same-name file from another folder. Setups do not store SMTP credentials or source file contents.
+- **Folders:** Defaults are `templates/` and `attachments/` in the app directory. Change them in **Options**. Templates can be `.eml`, `.mime`, `.html`, or `.htm`; standalone HTML must be UTF-8 and needs an explicit From address. MailProbe only lists direct files.
+- **Results:** The Log and Quick Send history distinguish SMTP acceptance from failures. Acceptance is not inbox delivery. **Stop** prevents further attempts but cannot undo acceptance. If the server’s final response is lost, the run stops without retrying; check delivery before retrying yourself.
+- **MIME:** Binary attachments default to Base64. Actual 8-bit content requires appropriate server capability. SES may rewrite Date and Message-ID after submission.
+
+## Command line
+
+From the repository root, run `python -m mailprobe` (or add `--debug`). Provide a CRLF MIME file and explicit envelope addresses, review the summary, then type `SEND` to submit. The CLI honors the `[message]` defaults in `config.ini` for source file and envelope sender. Raw MIME examples are in `sample_emails/`.
+
+## Development
+
+`mailprobe_gui.py` is the desktop launcher. App code is in `mailprobe/` and automated tests are in `tests/`. Run `python -m unittest discover -v` from the repository root. Tests use fake SMTP; native Tk tests need a graphical session.
+
+- [UI and behavior specification](docs/MailProbe-UI-and-Behavior-Spec.md)
+- [Technical implementation plan](docs/MailProbe-Technical-Implementation-Plan.md)
+- [Windows UI audit](docs/MailProbe-Windows-UI-Audit.md)
 
 Licensed under the [MIT License](LICENSE).

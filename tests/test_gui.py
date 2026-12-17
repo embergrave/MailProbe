@@ -11,10 +11,10 @@ from tkinter import ttk
 import unittest
 from unittest.mock import Mock, patch
 
-from mailprobe_gui import MailProbeApp
-from mailprobe_state import Preferences, Storage
-from mailprobe_transport import Outcome
-from mailprobe_ui_settings import Controller
+from mailprobe.gui import MailProbeApp
+from mailprobe.state import Preferences, Storage
+from mailprobe.transport import Outcome
+from mailprobe.ui_settings import Controller
 
 RAW = (b"From: sender@example.invalid\r\n"
        b"To: ignored@example.invalid\r\n"
@@ -63,7 +63,7 @@ class Fixture(unittest.TestCase):
         self.storage.save_preferences(Preferences(str(templates), str(attachments)))
         self.server = Mock(spec=["send", "check"])
         self.server.send.return_value = Outcome("accepted", accepted=1, detail="Accepted by SMTP.")
-        self.enterContext(patch("mailprobe_ui_settings._config", return_value=(
+        self.enterContext(patch("mailprobe.ui_settings._config", return_value=(
             ("smtp.example.invalid", "587", "FAKE_USERNAME", "FAKE_PASSWORD"), "", "")))
         self.enterContext(patch.object(socket, "create_connection", side_effect=AssertionError("Network forbidden")))
         self.enterContext(patch.object(smtplib, "SMTP", side_effect=AssertionError("SMTP networking forbidden")))
@@ -102,7 +102,7 @@ class ControllerTests(Fixture):
 
     def test_startup_and_blocked_send_never_route_to_template_address(self):
         self.assertEqual(self.model.quick_to, "")
-        self.assertEqual(self.model.advanced_to, "")
+        self.assertTrue(all(not row.to for row in self.model.templates.values()))
         self.assertEqual(self.view.history, [])
         self.model.send("quick")
         self.finished()
@@ -142,7 +142,8 @@ class ControllerTests(Fixture):
         self.add_controller_cleanup(restarted)
         restarted.present_initial()
         self.assertTrue(restarted.use_template)
-        self.assertEqual((restarted.quick_from, restarted.quick_to, restarted.advanced_to), ("", "", ""))
+        self.assertEqual((restarted.quick_from, restarted.quick_to), ("", ""))
+        self.assertTrue(all(not row.to for row in restarted.templates.values()))
         self.assertEqual(len(new_view.history), 1)
         self.assertIn("Accepted", new_view.history[0][2])
 
@@ -224,12 +225,13 @@ class NativeViewTests(Fixture):
     def test_navigation_pins_run_mode_and_quantity(self):
         self.assertEqual(self.app.quick_to.get(), "")
         self.assertEqual(self.app.count.get(), "1")
-        self.assertEqual(self.app.quantity_entry.cget("state"), "readonly")
+        self.assertTrue(self.app.quantity_entry.instate(("readonly",)))
         launch_size = self.root.geometry()
         self.app.show_view("advanced")
         self.app.count.set("19")
         self.app.show_view("log")
-        self.assertEqual(self.app.send_button.cget("text"), "Send Advanced")
+        self.assertEqual(self.app.send_button.cget("text"), "Send")
+        self.assertEqual(self.app.send_context(), "Send using Advanced")
         self.app.set_running("advanced", total=19)
         self.app.show_view("quick")
         self.assertEqual(self.app.count.get(), "19")
@@ -266,7 +268,8 @@ class NativeViewTests(Fixture):
         dialog = next(c for c in self.root.winfo_children() if isinstance(c, tk.Toplevel)
                       and c.title() == "Add standard header")
         body = dialog.winfo_children()[0]
-        field = next(c for c in body.winfo_children() if isinstance(c, ttk.Entry))
+        field = next(c for parent in (body, *body.winfo_children())
+                     for c in parent.winfo_children() if isinstance(c, ttk.Entry))
         field.insert(0, "references")
         button_frame = body.winfo_children()[-1]
         apply = next(c for c in button_frame.winfo_children() if c.cget("text") == "Add")
@@ -276,6 +279,210 @@ class NativeViewTests(Fixture):
         self.assertEqual(edits["references:0"], ["References", ""])
         self.assertFalse(dialog.winfo_exists())
         self.assertEqual(self.root.focus_get(), self.app._header_entries["references:0"][0])
+
+    def test_custom_header_inline_typing_focus_rename_and_delete(self):
+        from email import policy
+        from email.parser import BytesParser
+        from mailprobe.run import build_plan
+
+        other = self.source.with_name("other.eml")
+        other.write_bytes(RAW)
+        self.app.model._read_catalog()
+        self.app.refresh_catalog()
+        app = self.app
+        app.show_view("advanced")
+        app._select(next(k for k, r in app.model.templates.items() if r.ref.path == self.source))
+        self.root.update()
+        original = app.model.selected
+        row = app.model.templates[original]
+        row.included = True
+        row.to = "recipient@example.invalid"
+        def submit_bytes():
+            jobs, _ = build_plan("advanced", {"templates": app.model.templates, "attachments": {},
+                                             "quantity": "1"})
+            return BytesParser(policy=policy.default).parsebytes(jobs[0].prepare().raw)
+
+        app.header_query.set("Subject")
+        app.add_custom.invoke()
+        self.root.update()
+        self.assertEqual(app.header_query.get(), "")
+        name, value, _ = app._custom_entries[0]
+        self.assertIs(self.root.focus_lastfor(), name)
+        self.assertGreater(name.winfo_rooty() + name.winfo_height(),
+                           app.headers_scroll.canvas.winfo_rooty())
+        self.assertLessEqual(name.winfo_rooty() + name.winfo_height(),
+                             app.headers_scroll.canvas.winfo_rooty() + app.headers_scroll.canvas.winfo_height())
+        self.assertIsNone(submit_bytes()["Header name"])
+        name.insert(0, "X-First")
+        value.insert(0, "Typed value")
+        self.assertEqual(row.custom_headers, [("X-First", "Typed value")])
+        self.assertEqual(submit_bytes()["X-First"], "Typed value")
+
+        app.header_query.set("Subject")
+        self.assertEqual(app._custom_entries, {})
+        app.show_view("log")
+        app.show_view("advanced")
+        app._select(next(k for k in app.model.templates if k != original))
+        self.assertEqual(app._custom_entries, {})
+        app._select(original)
+        name, value, _ = app._custom_entries[0]
+        self.assertEqual((name.get(), value.get()), ("X-First", "Typed value"))
+        name.delete(0, "end")
+        name.insert(0, "X-Renamed")
+        outgoing = submit_bytes()
+        self.assertIsNone(outgoing["X-First"])
+        self.assertEqual(outgoing["X-Renamed"], "Typed value")
+        self.assertEqual(outgoing["Subject"], "unchanged")
+
+        remove = next(widget for widget in app.headers_scroll.body.grid_slaves(
+            row=int(name.master.grid_info()["row"]), column=2) if isinstance(widget, ttk.Button))
+        remove.invoke()
+        self.assertEqual(row.custom_headers, [])
+        self.assertIsNone(submit_bytes()["X-Renamed"])
+        self.assertEqual(self.source.read_bytes(), RAW)
+        self.server.send.assert_not_called()
+
+    def test_advanced_to_drafts_stay_with_each_template(self):
+        app = self.app
+        other = self.source.with_name("second.eml")
+        other.write_bytes(RAW)
+        app.model._read_catalog()
+        app.refresh_catalog()
+        app.show_view("advanced")
+        keys = tuple(app.model.templates)
+        self.assertEqual(len(keys), 2)
+        for index, key in enumerate(keys):
+            app._select(key)
+            entry = app._header_entries["to:0"][0]
+            self.assertEqual(entry.get(), "")
+            entry.insert(0, f"person-{index}@example.invalid")
+        app.focus_problem("advanced_to", key=keys[0])
+        self.root.update_idletasks()
+        self.assertEqual(app.model.selected, keys[0])
+        self.assertEqual(app._header_entries["to:0"][0].get(), "person-0@example.invalid")
+        app._reset_header("to:0")
+        app._select(keys[1])
+        self.assertEqual(app._header_entries["to:0"][0].get(), "person-1@example.invalid")
+        record = app.model._save_record("Separate destinations")
+        self.storage.save_setup(record)
+        self.assertEqual([r.to for r in self.storage.load_setups()[0].templates],
+                         ["", "person-1@example.invalid"])
+        self.server.send.assert_not_called()
+
+    def test_duplicate_inline_row_is_visible_and_blocks_advanced_send_and_save(self):
+        from mailprobe.core import MailProbeError
+        app = self.app
+        app.show_view("advanced")
+        row = app.model.templates[app.model.selected]
+        row.included = True
+        row.to = "recipient@example.invalid"
+        app.add_custom.invoke()
+        name, value, warning = app._custom_entries[0]
+        name.insert(0, "sUbJeCt")
+        self.assertIn("already used", warning.cget("text"))
+        value.insert(0, "Do not overwrite")
+        self.root.update()
+        self.assertTrue(warning.winfo_ismapped())
+        with self.assertRaisesRegex(MailProbeError, "already used"):
+            app.model._save_record("Blocked")
+        self.root.focus_force()
+        app.model.send("advanced")
+        self.wait_until(self.root, lambda: not app.model.busy)
+        self.assertIn("already used", app.status.get())
+        self.assertIs(self.root.focus_get(), app._custom_entries[0][0])
+        self.server.send.assert_not_called()
+        self.assertEqual(self.storage.load_setups(), ())
+
+    def test_named_setup_restores_custom_name_editability_and_ignores_blank_row(self):
+        app = self.app
+        app.show_view("advanced")
+        app.add_custom.invoke()
+        name, value, _ = app._custom_entries[0]
+        name.insert(0, "X-Saved")
+        value.insert(0, "Saved custom value")
+        app.add_custom.invoke()  # A second untouched row is only a UI affordance.
+        record = app.model._save_record("Inline")
+        self.storage.save_setup(record)
+        self.assertEqual(self.storage.load_setups()[0].templates[0].custom_headers,
+                         (("X-Saved", "Saved custom value"),))
+
+        app._delete_custom(0)
+        app.load_setup.invoke()
+        dialog = next(w for w in self.root.winfo_children()
+                      if isinstance(w, tk.Toplevel) and w.title() == "Load setup")
+        pending = list(dialog.winfo_children())
+        while pending:
+            widget = pending.pop()
+            if isinstance(widget, ttk.Button) and widget.cget("text") == "Load":
+                widget.invoke()
+                break
+            pending.extend(widget.winfo_children())
+        else:
+            self.fail("Load action was not available")
+        self.root.update()
+        self.assertEqual(len(app._custom_entries), 1)
+        name, value, _ = app._custom_entries[0]
+        self.assertEqual((name.get(), value.get()), ("X-Saved", "Saved custom value"))
+        name.delete(0, "end")
+        name.insert(0, "X-Editable")
+        self.assertEqual(app.model.templates[app.model.selected].custom_headers,
+                         [("X-Editable", "Saved custom value")])
+        self.assertFalse(dialog.winfo_exists())
+        self.server.send.assert_not_called()
+
+    def test_file_scroll_window_keeps_native_rows_and_edits(self):
+        folder = Path(self.app.model.prefs.templates)
+        for index in range(24):
+            (folder / f"template-{index:02}.eml").write_bytes(RAW)
+        self.app.model._read_catalog()
+        target = next(reversed(self.app.model.templates))
+        self.app.model.templates[target].included = True
+        self.app.refresh_catalog()
+        self.app.show_view("advanced")
+        self.root.update()
+        area = self.app.templates_scroll
+        self.assertLess(len(area._mapped_rows), 12)
+        entry = self.app._template_entries[target][2]
+        area.show_control(entry)
+        self.root.update()
+        self.assertTrue(entry.winfo_ismapped())
+        entry.delete(0, "end")
+        entry.insert(0, "7")
+        area.canvas.yview_moveto(0)
+        self.root.update()
+        self.assertEqual(self.app.model.templates[target].weight, "7")
+        self.assertLess(len(area._mapped_rows), 12)
+
+    def test_footer_and_content_anchors_are_identical_across_modes(self):
+        geometry = []
+        for mode in ("quick", "advanced", "options", "log"):
+            self.app.show_view(mode)
+            self.root.update()
+            geometry.append((self.app.view_host.winfo_y(), self.app.view_host.winfo_height(),
+                             self.app.footer.winfo_y(), self.app.footer.winfo_height()))
+        self.assertEqual(len(set(geometry)), 1)
+
+    def test_scaled_minimum_keeps_two_header_rows_after_reflow(self):
+        root = tk.Tk()
+        app = None
+        try:
+            root.tk.call("tk", "scaling", float(root.tk.call("tk", "scaling")) * 1.5)
+            app = MailProbeApp(root, self.controller)
+            app.show_view("advanced")
+            for geometry in ("850x730", "685x610", "640x560", "485x515"):
+                root.geometry(geometry)
+                root.update()
+            entry = next(iter(app._header_entries.values()))[0]
+            expected_minimum = 515 + max(0, app._label_font.metrics("linespace") - 15) * 9
+            if root.winfo_screenheight() - 100 < expected_minimum:
+                self.skipTest("Display does not have enough height for this scaled fixture")
+            self.assertGreaterEqual(app.headers_scroll.canvas.winfo_height(), 2 * (entry.winfo_height() + 3))
+            self.assertFalse(app._wide)
+        finally:
+            if app is None:
+                root.destroy()
+            else:
+                app.model.close()
 
     def test_options_and_editor_stay_reachable_at_minimum_size(self):
         self.root.geometry("490x520")

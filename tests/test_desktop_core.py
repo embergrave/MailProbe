@@ -11,11 +11,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import mailprobe as core
-import mailprobe_message as mime
-import mailprobe_run as run
-from mailprobe_state import Storage, catalog
-from mailprobe_ui_settings import Controller
+from mailprobe import core
+from mailprobe import message as mime
+from mailprobe import run
+from mailprobe.state import Storage, catalog
+from mailprobe.ui_settings import Controller
 
 RAW = (b'From: Sender <sender@example.com>\r\n'
        b'To: source@example.com\r\nCc: cc@example.com\r\nBcc: secret@example.com\r\n'
@@ -139,11 +139,37 @@ class PlanTests(unittest.TestCase):
         for index in range(3):
             (self.templates / f"{index}.eml").write_bytes(RAW)
             (self.attachments / f"{index}.dat").write_bytes(bytes([index]))
-        self.tr = {r.key: run.TemplateRow(r, True, str(w))
+        self.tr = {r.key: run.TemplateRow(r, True, str(w), to=TO)
                    for r, w in zip(catalog(self.templates, True), (1, 2, 2))}
         self.ar = {r.key: run.AttachmentRow(r, True, route)
                    for r, route in zip(catalog(self.attachments, False), ("all", "random", "random"))}
-        self.draft = {"quantity": "99", "to": TO, "templates": self.tr, "attachments": self.ar}
+        self.draft = {"quantity": "99", "templates": self.tr, "attachments": self.ar}
+
+    def test_advanced_keeps_each_templates_to_and_cc_separate(self):
+        rows = list(self.tr.values())
+        for index, row in enumerate(rows):
+            row.to = f"to-{index}@example.invalid"
+            row.edits["cc:0"] = ["Cc", f"cc-{index}@example.invalid"]
+            row.edits["bcc:0"] = ["Bcc", f"bcc-{index}@example.invalid"]
+        self.draft["quantity"] = "3"
+        jobs, _ = run.build_plan("advanced", self.draft)
+        self.assertEqual(len(jobs), 3)
+        for index, job in enumerate(jobs):
+            message = job.prepare()
+            wire = parse(message.raw)
+            self.assertEqual(message.recipients, (f"to-{index}@example.invalid",))
+            self.assertEqual(wire["To"], f"to-{index}@example.invalid")
+            self.assertEqual(wire["Cc"], f"cc-{index}@example.invalid")
+            self.assertIsNone(wire["Bcc"])
+
+    def test_advanced_requires_explicit_to_for_the_affected_template(self):
+        self.draft["quantity"] = "3"
+        key, row = list(self.tr.items())[1]
+        row.to = ""
+        with self.assertRaises(run.FormError) as caught:
+            run.build_plan("advanced", self.draft)
+        self.assertEqual(caught.exception.key, key)
+        self.assertIn(row.ref.name, str(caught.exception))
 
     def test_exact_weight_and_single_random_with_stable_snapshot(self):
         jobs, _ = run.build_plan("advanced", self.draft, choose=lambda pool: pool[1])
@@ -162,6 +188,27 @@ class PlanTests(unittest.TestCase):
         template.included = False
         with self.assertRaisesRegex(core.MailProbeError, "choose an included"):
             run.build_plan("advanced", self.draft)
+
+    def test_custom_headers_reject_duplicates_and_line_injection(self):
+        row = next(iter(self.tr.values()))
+        for pairs in ([("Subject", "replacement")], [("X-Group", "first"), ("x-group", "second")],
+                      [("X-Test\r\nBcc", "value")], [("X-Test", "header\nBcc: injected@example.invalid")],
+                      [("X-Test", "")], [("", "unexpected")]):
+            with self.subTest(pairs=pairs), self.assertRaises(run.FormError):
+                row.custom_headers = pairs
+                run.build_plan("advanced", self.draft)
+        row.custom_headers = [("", ""), ("X-Safe", "value")]
+        jobs, _ = run.build_plan("advanced", self.draft)
+        self.assertEqual(parse(jobs[0].prepare().raw)["X-Safe"], "value")
+
+    def test_advanced_ignores_invalid_custom_draft_on_excluded_template(self):
+        row = next(iter(self.tr.values()))
+        row.custom_headers = [("Subject", "excluded draft")]
+        row.included = False
+        with patch.object(type(row.ref), "read", autospec=True, side_effect=type(row.ref).read) as read:
+            jobs, _ = run.build_plan("advanced", self.draft)
+        self.assertNotIn(row.ref, [call.args[0] for call in read.call_args_list])
+        self.assertTrue(all(job.name != row.ref.name for job in jobs))
 
     def test_pinned_message_id_warning(self):
         first = next(iter(self.tr.values()))
@@ -197,4 +244,5 @@ class ControllerTests(unittest.TestCase):
             controller.present_initial()
             self.assertEqual(len(history), 1)
             self.assertIn("basic.eml", history[0][1])
-            self.assertEqual((controller.quick_to, controller.advanced_to), ("", ""))
+            self.assertEqual(controller.quick_to, "")
+            self.assertTrue(all(not row.to for row in controller.templates.values()))

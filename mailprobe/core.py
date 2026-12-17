@@ -1,4 +1,4 @@
-"""Send an existing MIME file. Run from your config folder: python mailprobe.py [--debug]."""
+"""Send an existing MIME file. Run from your config folder: python -m mailprobe [--debug]."""
 
 import argparse
 import configparser

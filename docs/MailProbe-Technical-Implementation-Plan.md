@@ -1,10 +1,12 @@
 # MailProbe desktop: technical implementation plan
 
+> Historical plan. For current commands and behavior, use the [README](../README.md) and [UI and behavior spec](MailProbe-UI-and-Behavior-Spec.md). The implementation now uses a single root GUI launcher, the `mailprobe/` package, and `tests/`. Each Advanced template owns its To; the shared destination described below is legacy setup input only.
+
 **Gate:** Review this plan before implementation. Phase 1 changes no app code, real SMTP, or user computer. Build on `embergrave/MailProbe` main `07152d01d58f97502fe0c2fae960eab2167b8517`. The UI and behavior spec plus v26 mockup `939a8847ee7bd3278e8a6981d0427855d7294b6c` govern; the later **no Binary/BDAT** decision wins. Don't port browser simulation, browser storage, fake credentials, pre-enabled samples, or the old Batch PRD.
 
 ## Resolved decision: saved setup destination
 
-Drew chose **Restore To from saved setups**. Persist the explicitly entered shared Advanced To in the named setup. Restore it only on an explicit Load, show it in the existing shared To row, and validate it again at Send; no restored destination at app startup, no Quick Send autofill, no To from a source template or INI. Save deliberate header edits (including Cc/Bcc if edited), never import source recipient fields into setup storage. Those headers can't route; Cc is display-only, outgoing Bcc is stripped. No addresses in either history or diagnostics. This is one narrow setup projection/load policy, not an extra setting.
+The product decision was **Restore To from saved setups**. Persist the explicitly entered shared Advanced To in the named setup. Restore it only on an explicit Load, show it in the existing shared To row, and validate it again at Send; no restored destination at app startup, no Quick Send autofill, no To from a source template or INI. Save deliberate header edits (including Cc/Bcc if edited), never import source recipient fields into setup storage. Those headers can't route; Cc is display-only, outgoing Bcc is stripped. No addresses in either history or diagnostics. This is one narrow setup projection/load policy, not an extra setting.
 
 No remaining product decision blocks review. If real-file coverage changes (e.g., exact preservation of externally signed MIME, non-UTF-8 standalone HTML, or SMTPUTF8 addresses), treat that as new scope, not an invitation to guess or silently rewrite.
 

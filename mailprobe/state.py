@@ -155,6 +155,8 @@ class TemplateState:
     included: bool = False
     weight: int = 1
     edits: dict = field(default_factory=dict)
+    custom_headers: tuple[tuple[str, str], ...] = ()
+    to: str = ""
 
 
 @dataclass(frozen=True)
@@ -250,6 +252,22 @@ def _decode_edits(edits: dict) -> dict:
     return result
 
 
+def _decode_custom_headers(rows, edits):
+    _require(isinstance(rows, (list, tuple)))
+    used = {"to", "from", "subject", "date"} | {name.casefold() for name, _ in edits.values()}
+    result = []
+    for pair in rows:
+        _require(isinstance(pair, (list, tuple)) and len(pair) == 2)
+        name, value = pair
+        _one_line(name, 998, nonempty=True)
+        _one_line(value, 16384, nonempty=True)
+        key = name.casefold()
+        _require(_HEADER_NAME.fullmatch(name) and key not in used)
+        used.add(key)
+        result.append((name, value))
+    return tuple(result)
+
+
 def _decode_mime(options: dict) -> dict:
     _shape(options, {"disposition", "group", "type", "filename", "cid", "encoding"}, subset=True)
     for value in options.values():
@@ -265,9 +283,11 @@ def _decode_mime(options: dict) -> dict:
 
 def _encode_setup(record: Setup) -> dict:
     return {
-        "name": record.name, "advanced_to": record.advanced_to, "quantity": record.quantity,
+        "name": record.name, "advanced_to": "", "quantity": record.quantity,
         "templates": [{"ref": _encode_ref(row.ref), "included": row.included, "weight": row.weight,
-                       "edits": row.edits} for row in record.templates],
+                       "edits": row.edits, "to": row.to,
+                       **({"custom_headers": row.custom_headers} if row.custom_headers else {})}
+                      for row in record.templates],
         "attachments": [{"ref": _encode_ref(row.ref), "enabled": row.enabled, "route": row.route,
                          "options": row.options} for row in record.attachments],
     }
@@ -284,11 +304,16 @@ def _decode_setup(raw: dict) -> Setup:
     templates = []
     template_keys = set()
     for row in raw["templates"]:
-        _shape(row, {"ref", "included", "weight", "edits"})
+        required = {"ref", "included", "weight", "edits"}
+        _shape(row, required | {"custom_headers", "to"}, subset=True)
+        _require(required <= set(row))
         ref = _decode_ref(row["ref"])
         _require(ref.key not in template_keys and ref.path.suffix.lower() in _TEMPLATE_TYPES)
         _require(type(row["included"]) is bool and type(row["weight"]) is int and row["weight"] > 0)
-        templates.append(TemplateState(ref, row["included"], row["weight"], _decode_edits(row["edits"])))
+        edits = _decode_edits(row["edits"])
+        custom = _decode_custom_headers(row.get("custom_headers", ()), edits)
+        row_to = _one_line(row["to"], 16384) if "to" in row else destination if row["included"] else ""
+        templates.append(TemplateState(ref, row["included"], row["weight"], edits, custom, row_to))
         template_keys.add(ref.key)
     attachments = []
     attachment_keys = set()
@@ -310,7 +335,7 @@ def _probe(ref: FileRef) -> None:
                  getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         opened = os.fstat(fd)
-        if not _regular(opened) or FileStamp.of(opened) != ref.stamp:
+        if not _regular(opened) or not ref.stamp.matches_handle(FileStamp.of(opened)):
             raise FileChanged("The file changed.")
         ref._check()
     finally:
